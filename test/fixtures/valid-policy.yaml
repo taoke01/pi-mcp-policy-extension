@@ -1,0 +1,20 @@
+match-rule:
+  java-dependency-jar-read:
+    desc: 读取 Java 依赖包时，优先改用 IDEA Index MCP
+    conditions:
+      operator: AND
+      children:
+        - type: tool_name
+          operator: equals
+          value: read
+        - type: arguments_regex
+          field: path
+          pattern: '\.jar$'
+    actions:
+      - type: allow_only
+        mcp_servers:
+          - intellij-index
+        tools:
+          - ide_read_file
+      - type: on_failure
+        strategy: stop_and_ask_user

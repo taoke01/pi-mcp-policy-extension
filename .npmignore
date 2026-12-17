@@ -1,0 +1,5 @@
+# 发布内容以 package.json 的 files 白名单为准，此处显式排除开发期产物
+test/
+tsconfig.json
+*.tgz
+*.log

@@ -1,0 +1,23 @@
+match-rule:
+  duplicate-rule:
+    desc: 第一条规则
+    conditions:
+      operator: AND
+      children:
+        - type: tool_name
+          operator: equals
+          value: read
+    actions:
+      - type: allow_only
+        mcp_servers: [intellij-index]
+  duplicate-rule:
+    desc: 重复的规则 ID
+    conditions:
+      operator: AND
+      children:
+        - type: tool_name
+          operator: equals
+          value: bash
+    actions:
+      - type: allow_only
+        mcp_servers: [intellij-index]

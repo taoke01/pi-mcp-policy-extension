@@ -1,0 +1,6 @@
+match-rule:
+  broken-yaml:
+    desc: "unterminated string
+    conditions:
+      operator: AND
+      children: [

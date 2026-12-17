@@ -1,0 +1,16 @@
+match-rule:
+  invalid-regex-rule:
+    desc: 包含无法编译的正则
+    conditions:
+      operator: AND
+      children:
+        - type: tool_name
+          operator: equals
+          value: read
+        - type: arguments_regex
+          field: path
+          pattern: '[unclosed('
+    actions:
+      - type: allow_only
+        mcp_servers: [intellij-index]
+        tools: [ide_read_file]

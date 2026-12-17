@@ -1,0 +1,18 @@
+# Changelog
+
+## [0.1.1] - 2026-12-17
+
+### Added
+
+- 补充 `repository`、`bugs`、`homepage` 与作者信息，关联 GitHub 仓库。
+- 添加 GitHub Actions 多平台 CI（Windows / Ubuntu / macOS，Node 22.19.0）。
+
+## [0.1.0] - 2026-12-17
+
+### Added
+
+- 在 `tool_call` 阶段依据项目本地 `.pi/mcp-policy.yaml` 对 MCP 工具调用进行执行前策略校验与阻断纠偏。
+- 支持 `AND` / `OR` / `NOT` 多层嵌套条件树、正则预编译与首条命中规则求值。
+- 自动解析真实可用的 MCP 替代目标（校验 `direct` 暴露方式与激活状态），并在路由失败时终止无效重试。
+- 支持 TUI / RPC 交互确认与 Print / JSON 非交互降级，替代调用失败时注入停止指令并等待用户处理。
+- 提供 `/mcp-policy status`、`/mcp-policy reload` 命令与低敏审计记录。

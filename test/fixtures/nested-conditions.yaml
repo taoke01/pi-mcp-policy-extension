@@ -1,0 +1,45 @@
+match-rule:
+  java-dependency-class-or-jar:
+    desc: 匹配 .jar 或 .class，但排除 test-fixtures 目录
+    conditions:
+      operator: AND
+      children:
+        - type: tool_name
+          operator: equals
+          value: read
+        - operator: OR
+          children:
+            - type: arguments_regex
+              field: path
+              pattern: '\.jar$'
+            - type: arguments_regex
+              field: path
+              pattern: '\.class$'
+        - operator: NOT
+          children:
+            - type: arguments_regex
+              field: path
+              pattern: '(^|/)test-fixtures/'
+    actions:
+      - type: allow_only
+        mcp_servers:
+          - intellij-index
+        tools:
+          - ide_read_file
+      - type: on_failure
+        strategy: stop_and_ask_user
+  block-javap-shell:
+    desc: 禁止通过 Shell 调用 javap 反编译
+    conditions:
+      operator: AND
+      children:
+        - type: tool_name
+          operator: equals
+          value: bash
+        - type: arguments_regex
+          field: command
+          pattern: '\bjavap\b'
+    actions:
+      - type: allow_only
+        mcp_servers: [intellij-index]
+        tools: [ide_read_file]

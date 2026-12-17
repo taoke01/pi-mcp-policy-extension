@@ -1,0 +1,56 @@
+{
+  "name": "@tao_k/pi-mcp-policy-extension",
+  "version": "0.1.1",
+  "description": "Pi extension that enforces pre-execution MCP tool routing policies from .pi/mcp-policy.yaml",
+  "type": "module",
+  "license": "MIT",
+  "author": "taoke01",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taoke01/pi-mcp-policy-extension.git"
+  },
+  "bugs": {
+    "url": "https://github.com/taoke01/pi-mcp-policy-extension/issues"
+  },
+  "homepage": "https://github.com/taoke01/pi-mcp-policy-extension#readme",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "mcp",
+    "policy",
+    "tool-routing"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@types/node": "^22.19.19",
+    "typescript": "^5.9.3"
+  }
+}
