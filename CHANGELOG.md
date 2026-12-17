@@ -6,6 +6,7 @@
 
 - 补充 `repository`、`bugs`、`homepage` 与作者信息，关联 GitHub 仓库。
 - 添加 GitHub Actions 多平台 CI（Windows / Ubuntu / macOS，Node 22.19.0）。
+- 添加中英双语说明文档（`README.md` 英文版与 `README.zh-CN.md` 中文版，支持互相切换）。
 
 ## [0.1.0] - 2026-12-17
 

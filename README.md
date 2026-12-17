@@ -1,107 +1,110 @@
+**English** | [简体中文](./README.zh-CN.md)
+
 # pi-mcp-policy-extension
 
 [![CI](https://github.com/taoke01/pi-mcp-policy-extension/actions/workflows/ci.yml/badge.svg)](https://github.com/taoke01/pi-mcp-policy-extension/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/@tao_k/pi-mcp-policy-extension)](https://www.npmjs.com/package/@tao_k/pi-mcp-policy-extension)
 
-Pi Agent 的 **MCP 工具策略兜底扩展**（MVP v0.2 实现）。
+A **pre-execution MCP tool policy fallback extension** for the Pi coding agent (MVP v0.2).
 
-当系统提示词未能阻止高成本工具调用时，本扩展在 `tool_call` 阶段（工具实际执行前）依据项目本地 `.pi/mcp-policy.yaml` 识别明确违例，阻断原调用，并向模型返回真实可用的 MCP 替代目标与失败降级要求。
+When system prompts fail to prevent high-cost tool calls, this extension evaluates project-local `.pi/mcp-policy.yaml` rules at the `tool_call` stage (before the tool actually executes), blocks clear violations, and returns real, callable MCP replacement targets along with failure-handling instructions to the model.
 
-> **核心定位**：系统提示词负责“一开始选对”（软路由），Extension 只负责“执行前纠偏”（硬兜底）。未命中规则的调用完全沿用 Pi 原流程，不增加任何模型轮次。
+> **Core positioning**: System prompts handle "choosing the right tool from the start" (soft routing); the extension handles "pre-execution correction" (hard fallback). Calls that do not match any rule follow Pi's normal flow with zero additional model turns.
 
 ---
 
-## 1. 支持版本与运行环境
+## 1. Requirements
 
-| 项目 | 要求 |
+| Item | Requirement |
 | --- | --- |
-| Pi (`@earendil-works/pi-coding-agent`) | `>= 1.10.0`（已在 `1.10.0` 上完成类型检查与真实进程集成测试） |
-| Node.js | `>= 22.19.0`（跨平台支持 Windows / Linux / macOS，CI 覆盖三大平台） |
-| 配置格式 | YAML（使用 `yaml` 解析，`uniqueKeys: true` 拒绝重复规则 ID） |
-| 目标 MCP 暴露方式 | 推荐 `"exposure": "direct"`（模型可直接调用；见[已知限制](#8-已知限制与语义边界)） |
+| Pi (`@earendil-works/pi-coding-agent`) | `>= 1.10.0` (type-checked and integration-tested against real Pi `1.10.0` processes) |
+| Node.js | `>= 22.19.0` (cross-platform: Windows / Linux / macOS, covered by CI on all three) |
+| Config format | YAML (parsed with `yaml`; `uniqueKeys: true` rejects duplicate rule IDs) |
+| Target MCP exposure | `"exposure": "direct"` recommended (directly callable by the model; see [Known Limitations](#8-known-limitations-and-semantic-boundaries)) |
 
 ---
 
-## 2. 安装与目录结构
+## 2. Installation & Project Layout
 
-### 2.1 通过 Pi 包管理器安装（推荐）
+### 2.1 Install via Pi Package Manager (Recommended)
 
-**本地路径安装**（克隆仓库后指向本地目录）：
+**Local path** (clone the repository first):
 
 ```bash
 git clone https://github.com/taoke01/pi-mcp-policy-extension.git
 cd pi-mcp-policy-extension
 npm install
 
-# 全局安装（写入 ~/.pi/agent/settings.json，所有项目可用）
+# Global install (writes to ~/.pi/agent/settings.json; available in all projects)
 pi install .
 
-# 或在目标业务项目中安装为项目级包（写入该项目的 .pi/settings.json）
+# Or install as a project-local package in a target project (writes to .pi/settings.json)
 pi install -l /path/to/pi-mcp-policy-extension
 ```
 
-> 本地安装直接引用源码目录（不复制文件、不自动执行 `npm install`），需先执行 `npm install`；修改代码后在 Pi 中执行 `/reload` 即可热重载。也可用 `pi -e /path/to/pi-mcp-policy-extension` 临时试用（不写入配置）。
+> Local installs reference the source directory in place (no copying, no automatic `npm install`), so run `npm install` first. Run `/reload` inside Pi after editing code to hot-reload. You can also try it once without saving settings via `pi -e /path/to/pi-mcp-policy-extension`.
 
-**npm 安装**：
+**From npm**:
 
 ```bash
 pi install npm:@tao_k/pi-mcp-policy-extension
 ```
 
-**Git 安装**（Pi 自动克隆仓库并安装生产依赖）：
+**From Git** (Pi clones the repository and installs production dependencies automatically):
 
 ```bash
 pi install git:github.com/taoke01/pi-mcp-policy-extension@v0.1.1
 ```
 
-### 2.2 随业务项目本地部署
+### 2.2 Project-Local Deployment
 
 ```text
-<项目根目录>/
+<project-root>/
 ├── .pi/
 │   ├── extensions/
 │   │   └── pi-mcp-policy-extension/
-│   │       ├── package.json      # 声明 pi.extensions 入口
-│   │       └── index.ts          # 转发导出根目录扩展入口
-│   └── mcp-policy.yaml           # 当前项目的策略规则
-└── pi-mcp-policy-extension/      # 扩展源码包
-    ├── package.json              # 包含 pi.extensions、pi-package 关键字与依赖声明
-    ├── CHANGELOG.md              # 包更新日志（Pi 更新后自动展示）
+│   │       ├── package.json      # Declares the pi.extensions entry point
+│   │       └── index.ts          # Re-exports the extension entry from the package root
+│   └── mcp-policy.yaml           # Policy rules for the current project
+└── pi-mcp-policy-extension/      # Extension source package
+    ├── package.json              # Declares pi.extensions, the pi-package keyword, and dependencies
+    ├── README.md / README.zh-CN.md # English / Simplified Chinese documentation
+    ├── CHANGELOG.md              # Package changelog (shown by Pi after updates)
     ├── LICENSE
     ├── src/
-    │   ├── index.ts              # 扩展入口与事件注册
-    │   ├── config-loader.ts      # YAML 读取、快照缓存与重载
-    │   ├── rule-schema.ts        # 配置类型、严格校验与正则预编译
-    │   ├── rule-engine.ts        # 条件树求值（AND / OR / NOT 短路）
-    │   ├── tool-resolver.ts      # MCP 真实工具名解析与可用性检查
-    │   ├── action-executor.ts    # 阻断原因模板与错误摘要
-    │   ├── failure-handler.ts    # stop_and_ask_user 与运行模式适配
-    │   ├── policy-state.ts       # 短期替代调用状态与 TTL 清理
-    │   ├── audit.ts              # 低敏审计记录
+    │   ├── index.ts              # Extension entry point and event registration
+    │   ├── config-loader.ts      # YAML loading, snapshot caching, and reload
+    │   ├── rule-schema.ts        # Config types, strict validation, and regex precompilation
+    │   ├── rule-engine.ts        # Condition tree evaluation (AND / OR / NOT short-circuiting)
+    │   ├── tool-resolver.ts      # Real MCP tool name resolution and availability checks
+    │   ├── action-executor.ts    # Block-reason templates and error summaries
+    │   ├── failure-handler.ts    # stop_and_ask_user and run-mode adaptation
+    │   ├── policy-state.ts       # Short-lived replacement state and TTL cleanup
+    │   ├── audit.ts              # Privacy-preserving audit records
     │   └── types.ts
-    └── test/                     # 单元测试 + 真实 Pi 进程集成测试
+    └── test/                     # Unit tests + real Pi subprocess integration tests
 ```
 
-安装依赖（首次或升级 `yaml` 时）：
+Install dependencies (on first setup or when upgrading `yaml`):
 
 ```bash
 cd pi-mcp-policy-extension
 npm install
 ```
 
-> **项目信任**：`.pi/extensions/`、`.pi/settings.json` 与 `.pi/mcp-policy.yaml` 仅在项目被信任后加载。交互模式按提示信任即可；非交互单次运行可加 `--approve`（或 `-a`）。未信任项目中扩展不会读取项目策略。
+> **Project trust**: `.pi/extensions/`, `.pi/settings.json`, and `.pi/mcp-policy.yaml` are loaded only after the project is trusted. Confirm the trust prompt in interactive mode, or pass `--approve` (`-a`) for one-shot non-interactive runs. Project policies are never read in untrusted projects.
 
-### 2.3 手动全局目录部署
+### 2.3 Manual Global Directory Deployment
 
-将整个 `pi-mcp-policy-extension/` 复制到 `~/.pi/agent/extensions/pi-mcp-policy-extension/` 并在其中执行 `npm install`。每个项目仍需自行提供 `.pi/mcp-policy.yaml`；配置文件不存在时全部放行。
+Copy the entire `pi-mcp-policy-extension/` directory to `~/.pi/agent/extensions/pi-mcp-policy-extension/` and run `npm install` inside it. Each project must still provide its own `.pi/mcp-policy.yaml`; if the file does not exist, all calls are allowed.
 
 ---
 
-## 3. 前置条件（以 IDEA Index 场景为例）
+## 3. Prerequisites (Using IDEA Index as an Example)
 
-1. IDEA 已打开目标 Java 项目，依赖解析与索引已完成；
-2. 目标 MCP（如 `intellij-index` / `local-mcp` / `idea`）已在 `mcp.json` 中配置且连接正常；
-3. 目标工具已配置为模型可直接调用的暴露方式，例如：
+1. The target Java project is open in IDEA, with dependency resolution and indexing complete;
+2. The target MCP server (e.g., `intellij-index` / `local-mcp` / `idea`) is configured in `mcp.json` and connected;
+3. The target tool is configured with an exposure mode directly callable by the model, for example:
 
    ```json
    {
@@ -114,19 +117,19 @@ npm install
    }
    ```
 
-4. **已验证内容粒度**：确认该工具确实能返回任务所需内容（符号、方法签名、Sources JAR 源码或反编译实现）。“IDEA 能索引类”不等于“MCP 能返回完整方法实现”；
-5. 系统提示词中已包含正向路由偏好（例如“查看第三方依赖类优先使用 IDEA Index MCP”）。
+4. **Verified content granularity**: Confirm that the tool actually returns the content your task needs (symbols, method signatures, Sources JAR source code, or decompiled implementations). "IDEA can index the class" does not mean "the MCP can return the full method body";
+5. Your system prompt already states a positive routing preference (e.g., "Prefer IDEA Index MCP when inspecting third-party dependency classes").
 
 ---
 
-## 4. 配置说明（`.pi/mcp-policy.yaml`）
+## 4. Configuration (`.pi/mcp-policy.yaml`)
 
-### 4.1 完整示例
+### 4.1 Full Example
 
 ```yaml
 match-rule:
   java-dependency-jar-read:
-    desc: 读取 Java 依赖包时，优先改用 IDEA Index MCP
+    desc: Prefer IDEA Index MCP when reading Java dependency JARs
     conditions:
       operator: AND
       children:
@@ -146,37 +149,37 @@ match-rule:
         strategy: stop_and_ask_user
 ```
 
-### 4.2 字段约束
+### 4.2 Field Constraints
 
-| 字段 | 约束 |
+| Field | Constraint |
 | --- | --- |
-| `match-rule` | 规则 ID 到规则对象的映射；规则 ID 必须唯一、非空、无首尾空白 |
-| `desc` | 必填非空字符串，用于阻断原因和用户提示 |
-| `conditions` | 必填，**根节点必须是组合节点**（`AND` / `OR` / `NOT`），不能是叶子条件 |
-| `AND` / `OR` | `children` 至少包含 1 个子条件；遇到首个 `false` / `true` 短路 |
-| `NOT` | `children` 必须且只能包含 1 个子条件，对子条件结果取反 |
-| `tool_name` | 叶子条件，`operator` 仅支持 `equals`，精确匹配 Pi 实际工具名 |
-| `arguments_regex` | 叶子条件，`pattern` 为 JavaScript 正则（加载时预编译）；可选 `field` 仅匹配**顶层参数** |
-| 组合/叶子互斥 | 组合节点不能含 `type`；叶子节点不能含 `children`；任何未知字段均视为配置错误 |
-| `actions` | 必须包含且仅包含 1 个 `allow_only`；最多包含 1 个 `on_failure` |
-| `allow_only` | `mcp_servers` / `tools` 至少配置一个非空数组；支持 `-` 与 `_` 等价的服务器名及完整运行时工具名 |
-| `on_failure` | `strategy` 仅支持 `stop_and_ask_user`（省略时默认使用该策略） |
+| `match-rule` | Map of rule ID to rule object; rule IDs must be unique, non-empty, and have no leading/trailing whitespace |
+| `desc` | Required non-empty string, used in block reasons and user notifications |
+| `conditions` | Required; **the root node must be a composite node** (`AND` / `OR` / `NOT`), not a leaf condition |
+| `AND` / `OR` | `children` must contain at least 1 child; short-circuits on the first `false` / `true` |
+| `NOT` | `children` must contain exactly 1 child; negates the child's result |
+| `tool_name` | Leaf condition; `operator` only supports `equals`, matching Pi's exact tool name |
+| `arguments_regex` | Leaf condition; `pattern` is a JavaScript regex (precompiled at load time); optional `field` matches **top-level arguments only** |
+| Composite/leaf exclusivity | Composite nodes cannot contain `type`; leaf nodes cannot contain `children`; any unknown field is a config error |
+| `actions` | Must contain exactly 1 `allow_only`; may contain at most 1 `on_failure` |
+| `allow_only` | At least one non-empty array among `mcp_servers` / `tools`; supports `-`/`_` equivalent server names and full runtime tool names |
+| `on_failure` | `strategy` only supports `stop_and_ask_user` (used by default when omitted) |
 
-### 4.3 求值规则
+### 4.3 Evaluation Rules
 
-- 多条规则按 YAML 声明顺序求值，**首条命中规则生效**，不对多条规则求交集；
-- 配置 `field` 时：字段不存在（或为 `undefined`）则叶子条件为 `false`；字符串直接匹配；数字、布尔转字符串；`null`、对象、数组使用 JSON 序列化后匹配；
-- 未配置 `field` 时：对完整工具参数的 JSON 序列化结果匹配；
-- 当前调用本身已是该规则的允许目标时直接放行，避免自我阻断循环。
+- Multiple rules are evaluated in YAML declaration order; **the first matching rule wins** (no intersection across rules);
+- When `field` is set: if the field is missing (or `undefined`), the leaf evaluates to `false`; strings are matched directly; numbers and booleans are converted to strings; `null`, objects, and arrays are JSON-serialized before matching;
+- When `field` is omitted: matches against the JSON serialization of the entire tool input;
+- If the current call already targets an allowed tool of that rule, it is allowed immediately to avoid self-blocking loops.
 
-### 4.4 进阶示例
+### 4.4 Advanced Examples
 
-**匹配 `.jar` 或 `.class`，但排除 `test-fixtures/` 目录：**
+**Match `.jar` or `.class`, but exclude the `test-fixtures/` directory:**
 
 ```yaml
 match-rule:
   java-dependency-class-or-jar:
-    desc: 依赖字节码读取改用 IDEA Index（排除测试夹具）
+    desc: Use IDEA Index for dependency bytecode reads (excluding test fixtures)
     conditions:
       operator: AND
       children:
@@ -195,7 +198,7 @@ match-rule:
           children:
             - type: arguments_regex
               field: path
-              pattern: '(^|/)test-fixtures/'
+              pattern: '(^|[/\\])test-fixtures[/\\]'
     actions:
       - type: allow_only
         mcp_servers: [intellij-index]
@@ -204,13 +207,13 @@ match-rule:
         strategy: stop_and_ask_user
 ```
 
-> **注意**：若字段不存在，`arguments_regex` 为 `false`，外层 `NOT` 会得到 `true`。使用 `NOT` 排除模式时，请确保该字段在目标工具中必然存在，或与其他必要条件组合，避免扩大命中范围。
+> **Note**: If the field is missing, `arguments_regex` evaluates to `false`, so an outer `NOT` becomes `true`. When using `NOT` exclusions, ensure the field always exists on the target tool or combine it with other required conditions to avoid over-matching.
 
-**限制 Shell 调用 `javap`（需先通过审计确认高置信度，避免过宽误拦）：**
+**Restrict Shell calls to `javap` (verify high confidence via audit logs first to avoid false positives):**
 
 ```yaml
   block-javap-shell:
-    desc: 禁止通过 Shell 调用 javap 反编译依赖类
+    desc: Disallow decompiling dependency classes via Shell javap
     conditions:
       operator: AND
       children:
@@ -230,97 +233,103 @@ match-rule:
 
 ---
 
-## 5. 日常使用与命令
+## 5. Daily Usage & Commands
 
-| 操作 | 说明 |
+| Command | Description |
 | --- | --- |
-| `/reload` | 重载 Pi 扩展运行时并重新读取 `.pi/mcp-policy.yaml`，同时清理旧短期状态 |
-| `/mcp-policy` 或 `/mcp-policy status` | 查看配置路径、规则状态、短期状态数量与最近审计事件 |
-| `/mcp-policy reload` | 仅重新加载 `.pi/mcp-policy.yaml`（不重启整个扩展运行时），并清理旧状态 |
-| `/mcp-policy clear` | 手动清理当前所有等待/执行中的替代调用短期状态 |
+| `/reload` | Reloads Pi's extension runtime, re-reads `.pi/mcp-policy.yaml`, and clears old short-lived state |
+| `/mcp-policy` or `/mcp-policy status` | Shows the config path, rule status, short-lived state count, and recent audit events |
+| `/mcp-policy reload` | Reloads only `.pi/mcp-policy.yaml` (without restarting the extension runtime) and clears old state |
+| `/mcp-policy clear` | Manually clears all pending/executing short-lived replacement states |
 
-**正常纠偏流程：**
+**Normal correction flow:**
 
-1. Agent 直接调用目标 MCP：未命中规则，Extension 零干预、零额外轮次；
-2. Agent 调用 `read('.../dep.jar')`：命中规则，原 `read` 在执行前被阻断，返回包含真实运行时工具名（如 `mcp__intellij_index__ide_read_file`）的纠正说明；
-3. Agent 改用允许的 MCP 工具：Extension 放行并通过 `toolCallId` 绑定短期状态；
-4. 替代成功：清理状态，本次纠偏结束；替代失败或目标不可用：进入 `stop_and_ask_user`。
+1. Agent calls the target MCP directly: no rule matched; zero extension intervention, zero extra turns;
+2. Agent calls `read('.../dep.jar')`: a rule matches; the original `read` is blocked before execution, returning a correction message containing real runtime tool names (e.g., `mcp__intellij_index__ide_read_file`);
+3. Agent switches to an allowed MCP tool: the extension allows it and binds short-lived state by `toolCallId`;
+4. Replacement succeeds: state is cleared and correction ends. Replacement fails or target is unavailable: enters `stop_and_ask_user`.
 
 ---
 
-## 6. 失败处理与降级策略
+## 6. Failure Handling & Fallback Strategy
 
-本 MVP 对**配置与内部异常**采用**可见的 fail-open**，对**已命中规则的违例调用**绝不静默放行：
+This MVP uses **visible fail-open** for **configuration and internal errors**, and **never silently allows calls that match a violation rule**:
 
-| 场景 | 行为 | TUI / RPC | Print / JSON |
+| Scenario | Behavior | TUI / RPC | Print / JSON |
 | --- | --- | --- | --- |
-| 配置文件不存在 / 空白 | 正常放行，不报错 | 无状态标记 | 无输出 |
-| 配置存在但无效（语法/重复 ID/非法正则/结构错误） | 整体不生效，全部放行 | 显示一次明确错误 + 状态区保留 `⚠ 配置无效` | stderr 输出明确错误，不挂起 |
-| 路由失败（MCP 未配置/禁用/未连接/工具不存在/未 direct 暴露） | **仍阻断原调用**，执行 `stop_and_ask_user`，`terminate: true` 停止本轮 | 通知规则、目标、阶段与错误摘要，状态区标记等待用户 | 阻断原因中包含诊断与停止指令，不调用 UI |
-| 替代工具执行失败（`tool_result.isError`） | 清理状态，在返回给模型的 `tool_result.content` 前注入“停止受控重试并等待用户”指令 | 通知用户 + 状态区标记等待用户 | 修改后的工具结果携带明确停止原因，不调用 UI |
-| 扩展内部异常 | 捕获异常，可见告警并放行当前调用，绝不向事件总线抛出未捕获异常 | 错误通知 + 状态区标记 | stderr 告警 |
+| Config missing / blank | Allowed normally, no error | No status badge | No output |
+| Config exists but is invalid (syntax / duplicate ID / invalid regex / schema error) | Entire policy disabled; all calls allowed | One clear error + persistent `⚠ Invalid config` status | Clear error on stderr, never hangs |
+| Routing failure (MCP unconfigured / disabled / disconnected / tool missing / not `direct`) | **Still blocks the original call**, runs `stop_and_ask_user` with `terminate: true` | Notifies rule, target, stage, and error summary; status marks waiting for user | Block reason includes diagnostics and stop instruction; no UI calls |
+| Replacement tool fails (`tool_result.isError`) | Clears state and prepends a "stop controlled retries and wait for user" instruction to `tool_result.content` | Notifies user + status marks waiting for user | Modified tool result carries a clear stop reason; no UI calls |
+| Internal extension exception | Caught, visible warning emitted, current call allowed; never throws uncaught errors onto the event bus | Error notification + status badge | Warning on stderr |
 
-> `stop` 的含义是**停止本次受控操作的自动纠偏和重试**，不是关闭 Pi 进程，也不会调用 `ctx.abort()` 中断无关并行工具。MVP 不会自动放行命令行反编译作为降级路径。
-
----
-
-## 7. 可观测性与隐私
-
-通过 `pi.appendEntry("mcp-policy-audit", data)` 写入会话条目（不参与 LLM 上下文），包含以下事件：
-
-- `config_loaded`：配置路径、规则数量；
-- `config_invalid`：配置错误摘要（路径、规则 ID、原因）；
-- `rule_matched`：规则 ID、原工具名、`toolCallId`、参数指纹；
-- `call_blocked`：规则 ID、原工具名、允许目标（server / tool / runtimeToolName）；
-- `replacement_started` / `replacement_succeeded` / `replacement_failed`：替代调用关联与简短错误摘要（≤ 300 字符）；
-- `policy_cleared`：清理原因（成功、失败、超时、`agent_end`、`agent_settled`、会话切换/关闭、重载、手动清理）。
-
-**默认不记录**：完整工具参数、完整 Shell 命令、文件内容、MCP 返回全文、请求头或环境变量。参数关联仅保存 key 排序后 JSON 的 SHA-256 截断指纹（16 位十六进制）。
+> `stop` means **stopping automatic correction and retries for this controlled operation**—it does not kill the Pi process or call `ctx.abort()` on unrelated parallel tools. The MVP never falls back to allowing command-line decompilation automatically.
 
 ---
 
-## 8. 已知限制与语义边界
+## 7. Observability & Privacy
 
-1. **不是安全沙箱**：`allow_only` 是纠偏提示中的允许集合，不是会话级工具白名单；正则无法防止所有改写、编码或替代工具绕过；
-2. **仅阻断不代调**：MVP 不修改工具名、不做参数映射、不后台代调 MCP，由 Agent 保留任务上下文完成切换；
-3. **工具暴露方式影响成功率**：默认 `codemode` 暴露的工具未直接声明给模型。若目标工具未以 `direct` 暴露且激活，本扩展会将其判定为“不可直接调用”并进入路由失败，而不是向模型编造工具名；
-4. **Codemode 间接调用**：首版不承诺 Codemode 脚本内间接 MCP 调用的完整策略关联；
-5. **`field` 仅支持顶层参数**：不支持嵌套路径、JSONPath 或 Shell 语法树解析；Shell 规则容易误判，新增前请先观察审计；
-6. **并行调用限制**：同一模型响应中的多个并行调用不自动归并为同一“操作”，替代结果仅按明确的 `toolCallId` 关联（多个等待项按 FIFO 绑定）；
-7. **状态不持久化**：内存短期状态（等待替代默认 120s TTL，执行中默认 300s TTL），在 Agent Run 结束、会话切换、重载或关闭时清理，会话恢复后不延续旧状态。
+Writes session entries via `pi.appendEntry("mcp-policy-audit", data)` (not included in the LLM context), covering:
+
+- `config_loaded`: config path and rule count;
+- `config_invalid`: config error summary (path, rule ID, reason);
+- `rule_matched`: rule ID, original tool name, `toolCallId`, input fingerprint;
+- `call_blocked`: rule ID, original tool name, allowed targets (server / tool / runtimeToolName);
+- `replacement_started` / `replacement_succeeded` / `replacement_failed`: replacement correlation and brief error summary (≤ 300 chars);
+- `policy_cleared`: clear reason (success, failure, timeout, `agent_end`, `agent_settled`, session switch/shutdown, reload, manual clear).
+
+**Never recorded by default**: full tool arguments, full shell commands, file contents, full MCP responses, request headers, or environment variables. Argument correlation stores only a truncated SHA-256 fingerprint (16 hex chars) of the key-sorted JSON.
 
 ---
 
-## 9. 故障排查
+## 8. Known Limitations and Semantic Boundaries
 
-| 现象 | 排查步骤 |
+1. **Not a security sandbox**: `allow_only` is an allowed set inside the correction prompt, not a session-wide tool whitelist; regexes cannot prevent every obfuscation, encoding, or alternative-tool bypass;
+2. **Blocks only, never proxies**: The MVP does not rewrite tool names, map arguments, or call MCP servers in the background—the Agent keeps task context and performs the switch itself;
+3. **Exposure affects success**: Tools exposed as `codemode` by default are not declared directly to the model. If a target tool is not exposed as `direct` and active, this extension treats it as "not directly callable" and triggers a routing failure rather than hallucinating a tool name;
+4. **Indirect Codemode calls**: The first release does not guarantee full policy correlation for indirect MCP calls made inside Codemode scripts;
+5. **Top-level `field` only**: No nested paths, JSONPath, or shell AST parsing; shell rules are prone to false positives—observe audit logs before adding new ones;
+6. **Parallel calls**: Multiple parallel tool calls in one assistant message are not automatically grouped into one "operation"; replacement results are correlated only by explicit `toolCallId` (multiple pending entries bind FIFO);
+7. **Non-persistent state**: In-memory short-lived state (default 120s TTL while awaiting replacement, 300s TTL while executing) is cleared on agent run end, session switch, reload, or shutdown, and is not restored with sessions.
+
+---
+
+## 9. Troubleshooting
+
+| Symptom | Steps |
 | --- | --- |
-| 修改 `.pi/mcp-policy.yaml` 后未生效 | 执行 `/reload` 或 `/mcp-policy reload`；用 `/mcp-policy status` 检查是否提示配置无效或项目未信任 |
-| 提示 `MCP 服务器 "..." 未配置` | 检查 `~/.pi/agent/mcp.json`、`.mcp.json`、`.pi/mcp.json` 中的服务器名；注意 `local-mcp` 在 Pi 中注册为 `mcp__local_mcp__...`（本扩展已兼容 `-`/`_` 等价） |
-| 提示 `工具未在当前会话激活或未直接声明给模型` | 在 `mcp.json` 中为该服务器或工具设置 `"exposure": "direct"`（或 `"toolExposure": { "<tool>": "direct" }`），然后 `/reload` |
-| 提示 `MCP 服务器未连接或尚未注册任何工具` | 在 TUI 中执行 `/mcp` 查看连接状态与 stderr 日志（`~/.pi/agent/mcp.log`），确认服务已启动 |
-| 提示 `未找到工具 "..."` | 用 `pi mcp list` 或 `/mcp` 核对真实工具名；若存在名称清洗冲突（带 hash 后缀），可直接在 `tools` 中填写完整 Pi 运行时工具名 |
-| 规则意外命中正常调用 | 检查是否对 `arguments_regex` 使用了过宽表达式，或未配置 `field` 导致匹配了整个 JSON；收窄正则并补充 `NOT` 排除条件 |
+| Changes to `.pi/mcp-policy.yaml` not taking effect | Run `/reload` or `/mcp-policy reload`; run `/mcp-policy status` to check for invalid config or untrusted project |
+| `MCP server "..." is not configured` | Check server names in `~/.pi/agent/mcp.json`, `.mcp.json`, and `.pi/mcp.json`; note `local-mcp` registers as `mcp__local_mcp__...` in Pi (this extension treats `-` and `_` as equivalent) |
+| `Tool is not active in the current session or not directly declared to the model` | Set `"exposure": "direct"` (or `"toolExposure": { "<tool>": "direct" }`) for the server/tool in `mcp.json`, then `/reload` |
+| `MCP server is not connected or has not registered any tools yet` | Run `/mcp` in the TUI to check connection status and stderr logs (`~/.pi/agent/mcp.log`), and ensure the server is running |
+| `Tool "..." not found` | Verify exact tool names with `pi mcp list` or `/mcp`; if sanitization collisions occurred (hash suffix), put the full Pi runtime tool name in `tools` |
+| Rule unexpectedly matches normal calls | Check for overly broad `arguments_regex` patterns or missing `field` (which matches the entire JSON); narrow the regex and add `NOT` exclusions |
 
 ---
 
-## 10. 测试与验收
+## 10. Testing & Verification
 
 ```bash
 cd pi-mcp-policy-extension
-npm run typecheck   # 基于 @earendil-works/pi-coding-agent 真实类型的 tsc --noEmit
-npm test            # Node 内置 test runner：单元测试 + 真实 Pi 子进程集成测试
+npm run typecheck   # tsc --noEmit against real @earendil-works/pi-coding-agent types
+npm test            # Node built-in test runner: unit tests + real Pi subprocess integration tests
 ```
 
-当前测试覆盖（**57 个用例全部通过**）：
+Current coverage (**57 test cases, all passing**):
 
-- **单元测试（51 个）**：叶子条件与各参数类型序列化、`AND`/`OR`/`NOT` 多层嵌套与短路验证、根节点/空 `children`/多 `NOT` 子节点/未知字段/未知 operator/非法正则/重复 ID/循环引用/无效动作组合校验、多规则首条命中、缺失与无效配置降级、MCP 命名清洗与多层级 `mcp.json` 合并、`direct`/`codemode`/`deferred`/`hidden`/未激活状态判别、状态 FIFO 绑定与 TTL 清理、指纹不可逆性、TUI/RPC 与 Print/JSON 失败处理、审计字段白名单与异常隔离；
-- **真实 Pi 进程集成测试（6 个，使用内置 mock provider，无需网络/API Key）**：
-  1. `read` 读取 `.jar` 在实际执行前被阻断 → Agent 改用允许的 MCP → 成功关联并清理状态；
-  2. 目标 MCP 未注册 → 路由失败阻断并 `terminate`，不发起多余模型轮次、不挂起；
-  3. 替代 MCP 返回错误 → `tool_result` 注入停止指令 → Agent 停止自动重试并等待用户；
-  4. Print 模式非交互降级正常完成；
-  5. 配置无效 → 可见告警并 fail-open 放行，JSON 模式 stdout 保持纯 JSONL；
-  6. 当前调用本身已是允许目标 → 直接放行，避免自我阻断循环。
+- **Unit tests (51)**: Leaf conditions and argument-type serialization, nested `AND`/`OR`/`NOT` short-circuiting, root/empty `children`/multiple `NOT` children/unknown fields/unknown operators/invalid regex/duplicate IDs/circular refs/invalid action combinations, first-match rule ordering, missing/invalid config fallback, MCP name sanitization and multi-layer `mcp.json` merging, `direct`/`codemode`/`deferred`/`hidden`/inactive discrimination, FIFO state binding and TTL cleanup, fingerprint irreversibility, TUI/RPC and Print/JSON failure handling, audit field allowlist and exception isolation;
+- **Real Pi subprocess integration tests (6, using a built-in mock provider—no network or API key required)**:
+  1. `read` on `.jar` blocked before execution → Agent switches to allowed MCP → state correlated and cleared;
+  2. Target MCP unregistered → routing-failure block + `terminate`, no extra model turns, no hang;
+  3. Replacement MCP returns error → `tool_result` stop instruction injected → Agent stops retrying and waits for user;
+  4. Print mode non-interactive fallback completes normally;
+  5. Invalid config → visible warning + fail-open allow, stdout stays pure JSONL in JSON mode;
+  6. Current call already targets an allowed tool → allowed directly, avoiding self-blocking loops.
 
-> 在真实 Java 项目中验收时，请按第 3 节确认目标 MCP 已连接、`direct` 暴露且返回内容粒度满足需求后，再执行“读取第三方依赖类”任务进行人工确认。
+> When verifying in a real Java project, follow Section 3 to confirm the target MCP is connected, `direct`-exposed, and returns sufficient content granularity before manually testing a "read third-party dependency class" task.
+
+---
+
+## 11. License
+
+[MIT](./LICENSE) © taoke01
