@@ -1,6 +1,6 @@
 {
   "name": "@tao_k/pi-mcp-policy-extension",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Pi extension that enforces pre-execution MCP tool routing policies from .pi/mcp-policy.yaml",
   "type": "module",
   "license": "MIT",

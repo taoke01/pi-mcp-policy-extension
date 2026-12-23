@@ -74,10 +74,10 @@ function evaluateComposite(node: CompositeCondition, context: MatchContext): boo
 }
 
 /** Evaluate rules in declaration order and return the first matching rule. */
-export function matchFirstRule(
-  rules: readonly CompiledRule[],
+export function matchFirstRule<T extends CompiledRule>(
+  rules: readonly T[],
   context: MatchContext,
-): CompiledRule | undefined {
+): T | undefined {
   for (const rule of rules) {
     if (evaluateCondition(rule.conditions, context)) return rule;
   }

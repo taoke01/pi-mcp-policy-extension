@@ -2,13 +2,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
 import { validatePolicyDocument } from "./rule-schema.ts";
-import type { ConfigIssue, PolicySnapshot } from "./types.ts";
+import type { CompiledRule, ConfigIssue, PolicyScope, PolicySnapshot } from "./types.ts";
 
 export interface ConfigLoaderOptions {
   /** Pi's project config directory name (`CONFIG_DIR_NAME`, defaults to `.pi`). */
   configDirName?: string;
   /** Policy file name inside the config directory (defaults to `mcp-policy.yaml`). */
   fileName?: string;
+  agentDir?: string;
   now?: () => number;
 }
 
@@ -20,30 +21,63 @@ function formatYamlError(error: unknown): string {
   return String(error);
 }
 
-function freezeSnapshot(snapshot: PolicySnapshot): PolicySnapshot {
-  return Object.freeze(snapshot);
+interface Layer {
+  rules: readonly CompiledRule[];
+  disabledIds: readonly string[];
 }
 
-/**
- * Reads `<cwd>/<configDirName>/mcp-policy.yaml` and produces immutable snapshots.
- * Never throws: unreadable or invalid files produce an `invalid` snapshot (visible fail-open).
- */
+function readLayer(path: string, scope: PolicyScope, errors: ConfigIssue[]): Layer | undefined {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      errors.push({ path, message: `无法读取配置文件: ${String(error)}` });
+    }
+    return;
+  }
+
+  try {
+    const doc = parseDocument(text, { uniqueKeys: true, strict: true });
+    if (doc.errors.length) {
+      for (const error of doc.errors) {
+        const pos = error.linePos?.[0];
+        errors.push({
+          path,
+          message: `YAML 解析失败: ${pos ? `第 ${pos.line} 行:${pos.col} ` : ""}${formatYamlError(error)}`,
+        });
+      }
+      return;
+    }
+    const result = validatePolicyDocument(doc.toJS({ maxAliasCount: 100 }) ?? {}, scope === "project");
+    if (result.ok) return result;
+    for (const issue of result.issues) {
+      errors.push({ ...issue, path, message: `${issue.path}: ${issue.message}` });
+    }
+  } catch (error) {
+    errors.push({ path, message: `YAML 解析失败: ${formatYamlError(error)}` });
+  }
+}
+
+function withSource(rules: readonly CompiledRule[], source: PolicyScope) {
+  return rules.map((rule) => Object.freeze({ ...rule, source }));
+}
+
 export class ConfigLoader {
   private readonly configDirName: string;
   private readonly fileName: string;
+  private readonly globalPath?: string;
   private readonly now: () => number;
   private snapshot: PolicySnapshot;
 
   constructor(options: ConfigLoaderOptions = {}) {
     this.configDirName = options.configDirName ?? ".pi";
     this.fileName = options.fileName ?? "mcp-policy.yaml";
+    this.globalPath = options.agentDir && join(options.agentDir, this.fileName);
     this.now = options.now ?? Date.now;
-    this.snapshot = freezeSnapshot({
-      status: "disabled",
-      configPath: "",
-      loadedAt: this.now(),
-      rules: [],
-      errors: [],
+    this.snapshot = Object.freeze({
+      status: "disabled", configPath: "", projectTrusted: false, loadedAt: this.now(),
+      rules: Object.freeze([]), disabledIds: Object.freeze([]), errors: Object.freeze([]),
     });
   }
 
@@ -55,128 +89,20 @@ export class ConfigLoader {
     return this.snapshot;
   }
 
-  /** Mark policy as disabled without reading disk (e.g. untrusted project). */
-  setDisabled(configPath = ""): PolicySnapshot {
-    this.snapshot = freezeSnapshot({
-      status: "disabled",
-      configPath,
-      loadedAt: this.now(),
-      rules: [],
-      errors: [],
-    });
-    return this.snapshot;
-  }
-
-  load(cwd: string): PolicySnapshot {
+  load(cwd: string, projectTrusted = true): PolicySnapshot {
     const configPath = this.getConfigPath(cwd);
-    const loadedAt = this.now();
-
-    let text: string;
-    try {
-      text = readFileSync(configPath, "utf8");
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException | undefined)?.code;
-      if (code === "ENOENT") {
-        this.snapshot = freezeSnapshot({
-          status: "disabled",
-          configPath,
-          loadedAt,
-          rules: [],
-          errors: [],
-        });
-        return this.snapshot;
-      }
-      this.snapshot = freezeSnapshot({
-        status: "invalid",
-        configPath,
-        loadedAt,
-        rules: [],
-        errors: Object.freeze([
-          Object.freeze({
-            path: configPath,
-            message: `无法读取配置文件: ${error instanceof Error ? error.message : String(error)}`,
-          }),
-        ]),
-      });
-      return this.snapshot;
-    }
-
-    if (text.trim().length === 0) {
-      this.snapshot = freezeSnapshot({
-        status: "valid",
-        configPath,
-        loadedAt,
-        rules: Object.freeze([]),
-        errors: [],
-      });
-      return this.snapshot;
-    }
-
-    let data: unknown;
-    try {
-      const doc = parseDocument(text, { uniqueKeys: true, strict: true });
-      if (doc.errors.length > 0) {
-        const errors: ConfigIssue[] = doc.errors.map((err) => {
-          const line = err.linePos?.[0]?.line;
-          const col = err.linePos?.[0]?.col;
-          const where = line !== undefined ? `第 ${line} 行${col !== undefined ? `:${col}` : ""}` : configPath;
-          return Object.freeze({
-            path: where,
-            message: `YAML 解析失败: ${formatYamlError(err)}`,
-          });
-        });
-        this.snapshot = freezeSnapshot({
-          status: "invalid",
-          configPath,
-          loadedAt,
-          rules: [],
-          errors: Object.freeze(errors),
-        });
-        return this.snapshot;
-      }
-      data = doc.toJS({ maxAliasCount: 100 });
-      if (data === null || data === undefined) {
-        // Comment-only or empty YAML document (e.g. `---`).
-        this.snapshot = freezeSnapshot({
-          status: "valid",
-          configPath,
-          loadedAt,
-          rules: Object.freeze([]),
-          errors: [],
-        });
-        return this.snapshot;
-      }
-    } catch (error) {
-      this.snapshot = freezeSnapshot({
-        status: "invalid",
-        configPath,
-        loadedAt,
-        rules: [],
-        errors: Object.freeze([
-          Object.freeze({ path: configPath, message: `YAML 解析失败: ${formatYamlError(error)}` }),
-        ]),
-      });
-      return this.snapshot;
-    }
-
-    const result = validatePolicyDocument(data);
-    if (!result.ok) {
-      this.snapshot = freezeSnapshot({
-        status: "invalid",
-        configPath,
-        loadedAt,
-        rules: [],
-        errors: Object.freeze([...result.issues]),
-      });
-      return this.snapshot;
-    }
-
-    this.snapshot = freezeSnapshot({
-      status: "valid",
-      configPath,
-      loadedAt,
-      rules: result.rules,
-      errors: [],
+    const errors: ConfigIssue[] = [];
+    const global = this.globalPath ? readLayer(this.globalPath, "global", errors) : undefined;
+    const project = projectTrusted ? readLayer(configPath, "project", errors) : undefined;
+    const disabledIds = project?.disabledIds ?? Object.freeze([]);
+    const local = project?.rules ?? [];
+    const shadowed = new Set([...disabledIds, ...local.map((rule) => rule.id)]);
+    const inherited = global?.rules.filter((rule) => !shadowed.has(rule.id)) ?? [];
+    const rules = Object.freeze([...withSource(local, "project"), ...withSource(inherited, "global")]);
+    const status = errors.length ? (rules.length ? "partial" : "invalid") : (global || project ? "valid" : "disabled");
+    this.snapshot = Object.freeze({
+      status, configPath, globalPath: this.globalPath, projectTrusted, loadedAt: this.now(),
+      rules, disabledIds, errors: Object.freeze(errors.map((issue) => Object.freeze(issue))),
     });
     return this.snapshot;
   }

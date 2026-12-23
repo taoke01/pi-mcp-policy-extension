@@ -40,6 +40,7 @@ export interface ToolResolverOptions {
 
 export interface McpConfigPathsOptions {
   readonly cwd: string;
+  readonly projectTrusted?: boolean;
   readonly homeDir?: string;
   readonly agentDir?: string;
   readonly configDirName?: string;
@@ -64,8 +65,10 @@ export function getMcpConfigPaths(options: McpConfigPathsOptions): string[] {
     join(home, ".agents", "mcp.json"),
     join(home, ".agents", "mcp", "mcp.json"),
     join(agentDir, "mcp.json"),
-    join(options.cwd, ".mcp.json"),
-    join(options.cwd, configDirName, "mcp.json"),
+    ...(options.projectTrusted === false ? [] : [
+      join(options.cwd, ".mcp.json"),
+      join(options.cwd, configDirName, "mcp.json"),
+    ]),
   ];
 }
 

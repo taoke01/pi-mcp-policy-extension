@@ -25,7 +25,9 @@ import {
   formatRoutingDiagnostics,
   type ConfiguredServerMap,
 } from "./tool-resolver.ts";
-import type { MatchContext, PolicySnapshot } from "./types.ts";
+import { checkPolicy, testPolicy } from "./policy-diagnostics.ts";
+import { runWizard } from "./policy-wizard.ts";
+import type { CompiledRule, MatchContext } from "./types.ts";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -36,7 +38,8 @@ function toFailureUi(ctx: ExtensionContext): FailureUiContext {
 }
 
 export default function mcpPolicyExtension(pi: ExtensionAPI) {
-  const configLoader = new ConfigLoader({ configDirName: CONFIG_DIR_NAME });
+  const loaderOptions = { configDirName: CONFIG_DIR_NAME, agentDir: getAgentDir() };
+  const configLoader = new ConfigLoader(loaderOptions);
   const audit = new AuditRecorder(pi);
   let awaitingUserDecision = false;
 
@@ -82,6 +85,8 @@ export default function mcpPolicyExtension(pi: ExtensionAPI) {
     const snapshot = configLoader.getSnapshot();
     if (snapshot.status === "invalid") {
       setStatus(ctx, "⚠ MCP Policy: 配置无效（fail-open）");
+    } else if (snapshot.status === "partial") {
+      setStatus(ctx, `⚠ MCP Policy: 部分配置无效，${snapshot.rules.length} 条规则生效中`);
     } else if (snapshot.status === "valid" && snapshot.rules.length > 0) {
       setStatus(ctx, `MCP Policy: ${snapshot.rules.length} 条规则生效中`);
     } else {
@@ -89,56 +94,34 @@ export default function mcpPolicyExtension(pi: ExtensionAPI) {
     }
   }
 
-  function applySnapshot(ctx: ExtensionContext, snapshot: PolicySnapshot, announce: boolean): void {
-    if (snapshot.status === "disabled") {
-      if (announce) {
-        audit.record("config_loaded", { configPath: snapshot.configPath, ruleCount: 0, outcome: "disabled" });
-      }
-      restoreBaseStatus(ctx);
-      return;
+  function loadPolicy(ctx: ExtensionContext): void {
+    const snapshot = configLoader.load(ctx.cwd, ctx.isProjectTrusted());
+    const count = snapshot.rules.length;
+    for (const path of new Set(snapshot.errors.map((issue) => issue.path))) {
+      const errors = snapshot.errors.filter((issue) => issue.path === path);
+      audit.record("config_invalid", { configPath: path, errors });
+      const details = errors.map((issue) => `- ${issue.message}`).join("\n");
+      notify(ctx, `[MCP Policy] 配置无效，已跳过 ${path}，当前 ${count} 条规则生效。\n${details}`, "error");
     }
-
-    if (snapshot.status === "invalid") {
-      audit.record("config_invalid", {
-        configPath: snapshot.configPath,
-        errors: snapshot.errors.map((e) => ({ path: e.path, ruleId: e.ruleId, message: e.message })),
+    if (snapshot.status !== "invalid") {
+      const globalOnly = snapshot.globalPath && count && snapshot.rules[0]?.source === "global";
+      audit.record("config_loaded", {
+        configPath: globalOnly ? snapshot.globalPath : snapshot.configPath,
+        ruleCount: count,
+        outcome: snapshot.status,
       });
-      setStatus(ctx, "⚠ MCP Policy: 配置无效（fail-open）");
-      if (announce) {
-        const details = snapshot.errors
-          .map((e) => `- ${e.path}${e.ruleId ? ` [${e.ruleId}]` : ""}: ${e.message}`)
-          .join("\n");
-        notify(
-          ctx,
-          `[MCP Policy] 配置无效，所有规则未生效（按可见 fail-open 放行）：\n${snapshot.configPath}\n${details}`,
-          "error",
-        );
+      if (count && !snapshot.errors.length) {
+        notify(ctx, `[MCP Policy] 已加载 ${count} 条工具策略规则。`, "info");
       }
-      return;
     }
-
-    audit.record("config_loaded", { configPath: snapshot.configPath, ruleCount: snapshot.rules.length });
     restoreBaseStatus(ctx);
-    if (announce && snapshot.rules.length > 0) {
-      notify(ctx, `[MCP Policy] 已加载 ${snapshot.rules.length} 条工具策略规则。`, "info");
-    }
   }
 
-  function loadProjectPolicy(ctx: ExtensionContext, announce: boolean): PolicySnapshot {
-    if (!ctx.isProjectTrusted()) {
-      const snapshot = configLoader.setDisabled(configLoader.getConfigPath(ctx.cwd));
-      setStatus(ctx, undefined);
-      return snapshot;
-    }
-    const snapshot = configLoader.load(ctx.cwd);
-    applySnapshot(ctx, snapshot, announce);
-    return snapshot;
-  }
-
-  function collectConfiguredServers(cwd: string): ConfiguredServerMap {
+  function collectConfiguredServers(cwd: string, projectTrusted: boolean): ConfiguredServerMap {
     const merged = new Map(
       loadConfiguredServers({
         cwd,
+        projectTrusted,
         agentDir: getAgentDir(),
         configDirName: CONFIG_DIR_NAME,
       }),
@@ -164,10 +147,21 @@ export default function mcpPolicyExtension(pi: ExtensionAPI) {
     return merged;
   }
 
+  function resolveRule(ctx: ExtensionContext, trusted: boolean, rule: CompiledRule) {
+    return resolveAllowedTargets(rule.allowOnly, pi.getAllTools(), {
+      activeTools: pi.getActiveTools(),
+      configuredServers: collectConfiguredServers(ctx.cwd, trusted),
+      pendingNamespaces: pi.getPendingNamespaces().map(p => ({ namespace: p.namespace.name })),
+    });
+  }
+
   pi.on("session_start", async (_event, ctx) => {
     stateManager.clearAll("session_start");
     awaitingUserDecision = false;
-    loadProjectPolicy(ctx, true);
+    loadPolicy(ctx);
+    if (ctx.hasUI && configLoader.getSnapshot().status === "disabled") {
+      notify(ctx, "[MCP Policy] 尚未配置策略。输入 /mcp-policy init 开始配置，可向 Agent 提问。", "info");
+    }
   });
 
   pi.on("before_agent_start", async (_event, ctx) => {
@@ -178,7 +172,7 @@ export default function mcpPolicyExtension(pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     try {
       const snapshot = configLoader.getSnapshot();
-      if (snapshot.status !== "valid") return undefined;
+      if (!snapshot.rules.length) return undefined;
 
       // 1. Allow and bind an explicitly permitted replacement call for an earlier blocked call.
       const bound = stateManager.bindReplacement(event.toolCallId, event.toolName);
@@ -214,14 +208,7 @@ export default function mcpPolicyExtension(pi: ExtensionAPI) {
       });
 
       // 3. Resolve allowed MCP servers / tools against Pi's live tool registry.
-      const pendingNamespaces = pi
-        .getPendingNamespaces()
-        .map((p) => ({ namespace: p.namespace.name }));
-      const resolved = resolveAllowedTargets(rule.allowOnly, pi.getAllTools(), {
-        activeTools: pi.getActiveTools(),
-        configuredServers: collectConfiguredServers(ctx.cwd),
-        pendingNamespaces,
-      });
+      const resolved = resolveRule(ctx, snapshot.projectTrusted, rule);
 
       // Section 5.5: If the current call is already an allowed target, let it through
       // instead of blocking it into a self-referential correction loop.
@@ -367,9 +354,13 @@ export default function mcpPolicyExtension(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("mcp-policy", {
-    description: "查看或重载 MCP 工具策略（用法: /mcp-policy [status|reload|clear]）",
+    description: "配置与验证 MCP 工具策略（init|add|check|test|status|reload|clear）",
     getArgumentCompletions: (prefix) => {
       const items = [
+        { value: "init", label: "init - 初始化策略，可向 Agent 提问" },
+        { value: "add", label: "add - 添加规则（Agent 协助或手动）" },
+        { value: "check", label: "check - 检查磁盘配置和目标可用性" },
+        { value: "test", label: "test - 模拟已加载策略：test <工具名> <JSON 对象>" },
         { value: "status", label: "status - 查看策略状态与最近审计" },
         { value: "reload", label: "reload - 重新加载 mcp-policy.yaml 并清理旧状态" },
         { value: "clear", label: "clear - 清理当前短期替代调用状态" },
@@ -378,10 +369,31 @@ export default function mcpPolicyExtension(pi: ExtensionAPI) {
     },
     handler: async (args, ctx) => {
       const sub = args.trim().split(/\s+/)[0] || "status";
-      if (sub === "reload") {
+      if (["init", "add", "check", "test"].includes(sub)) {
+        try {
+          const snapshot = sub === "test" ? configLoader.getSnapshot()
+            : new ConfigLoader(loaderOptions).load(ctx.cwd, ctx.isProjectTrusted());
+          const resolve = (rule: CompiledRule) => resolveRule(ctx, snapshot.projectTrusted, rule);
+          if (sub === "check") {
+            const report = checkPolicy(snapshot, resolve);
+            return notify(ctx, report.message, report.level);
+          }
+          if (sub === "test") {
+            const message = await testPolicy(ctx, snapshot, resolve, args.trim().slice(sub.length).trim());
+            if (message) notify(ctx, message, "info");
+            return;
+          }
+          const active = new Set(pi.getActiveTools());
+          const tools = pi.getAllTools().map(t => t.name).filter(name => active.has(name));
+          if (!await runWizard(ctx, snapshot, sub === "init", tools, resolve)) return;
+        } catch (error) {
+          return notify(ctx, "[MCP Policy] " + errorMessage(error), "error");
+        }
+      }
+      if (sub === "reload" || sub === "init" || sub === "add") {
         stateManager.clearAll("config_reloaded");
         awaitingUserDecision = false;
-        loadProjectPolicy(ctx, true);
+        loadPolicy(ctx);
         return;
       }
       if (sub === "clear") {
@@ -392,20 +404,17 @@ export default function mcpPolicyExtension(pi: ExtensionAPI) {
       }
 
       const snapshot = configLoader.getSnapshot();
-      const lines: string[] = ["[MCP Policy] 状态", `配置路径：${snapshot.configPath || "(未加载)"}`];
-      if (snapshot.status === "disabled") {
-        lines.push("状态：未启用（配置文件不存在，全部放行）");
-      } else if (snapshot.status === "invalid") {
-        lines.push("状态：配置无效（可见 fail-open，规则未生效）");
-        for (const issue of snapshot.errors) {
-          lines.push(`  - ${issue.path}${issue.ruleId ? ` [${issue.ruleId}]` : ""}: ${issue.message}`);
-        }
-      } else {
-        lines.push(`状态：生效中（${snapshot.rules.length} 条规则）`);
-        for (const rule of snapshot.rules) {
-          lines.push(`  - ${rule.id}: ${rule.desc}`);
-        }
+      const lines = [
+        "[MCP Policy] 状态",
+        `全局配置：${snapshot.globalPath ?? "(未加载)"}`,
+        `项目配置：${snapshot.projectTrusted ? snapshot.configPath : "已跳过（项目未信任）"}`,
+        `生效规则：${snapshot.rules.length} 条`,
+      ];
+      for (const issue of snapshot.errors) lines.push(`配置无效：${issue.path} — ${issue.message}`);
+      for (const rule of snapshot.rules) {
+        lines.push(`  - [${rule.source === "global" ? "全局" : "项目"}] ${rule.id}: ${rule.desc}`);
       }
+      for (const id of snapshot.disabledIds) lines.push(`  - [项目禁用] ${id}`);
       lines.push(`短期状态：${stateManager.size()} 条等待/执行中的替代调用`);
       const recent = audit.getRecent(8);
       if (recent.length > 0) {
@@ -417,7 +426,7 @@ export default function mcpPolicyExtension(pi: ExtensionAPI) {
           lines.push(`  - ${entry.timestamp} ${entry.event}${rule}${tool}${reason}`);
         }
       }
-      notify(ctx, lines.join("\n"), snapshot.status === "invalid" ? "error" : "info");
+      notify(ctx, lines.join("\n"), snapshot.errors.length ? "error" : "info");
     },
   });
 }

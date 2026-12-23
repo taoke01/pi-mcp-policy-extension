@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -168,4 +168,54 @@ test("循环 YAML 别名不会导致栈溢出或挂起", () => {
   );
   const snapshot = new ConfigLoader().load(cwd);
   assert.equal(snapshot.status, "invalid");
+});
+
+function policy(...ids: string[]): string {
+  const fixture = readFileSync(join(FIXTURES, "valid-policy.yaml"), "utf8").split("match-rule:")[1]!;
+  return "match-rule:" + ids.map((id) => fixture.replace("java-dependency-jar-read", id)).join("\n");
+}
+
+test("全局规则可跨项目复用，重载后项目优先、同名替换、禁用指定 ID", () => {
+  const cwd = makeTempDir();
+  const agentDir = makeTempDir();
+  const loader = new ConfigLoader({ agentDir });
+  writePolicy(agentDir, policy("a", "b", "c", "d"), ".");
+  assert.equal(loader.load(cwd).rules.length, 4);
+  writePolicy(cwd, policy("local", "b") + "\n  c: { enabled: false }");
+  const snapshot = loader.load(cwd);
+  assert.deepEqual(snapshot.rules.map((r) => [r.id, r.source]), [
+    ["local", "project"], ["b", "project"], ["a", "global"], ["d", "global"],
+  ]);
+  assert.deepEqual(snapshot.disabledIds, ["c"]);
+  assert.equal(loader.load(makeTempDir()).rules.length, 4);
+  writePolicy(agentDir, policy("new"), ".");
+  assert.deepEqual(loader.load(cwd).rules.map((r) => r.id), ["local", "b", "new"]);
+});
+
+test("未信任项目跳过项目策略，仍执行全局规则", () => {
+  const cwd = makeTempDir();
+  const agentDir = makeTempDir();
+  writePolicy(agentDir, policy("a"), ".");
+  writePolicy(cwd, "match-rule: { a: { enabled: false } }");
+  const loader = new ConfigLoader({ agentDir });
+  assert.equal(loader.load(cwd).rules.length, 0);
+  assert.equal(loader.load(cwd, false).rules[0]?.source, "global");
+  writePolicy(cwd, "[bad");
+  assert.equal(loader.load(cwd, false).status, "valid");
+});
+
+test("两层独立校验，禁用标记只能单独用于项目", () => {
+  const cwd = makeTempDir();
+  const agentDir = makeTempDir();
+  const loader = new ConfigLoader({ agentDir });
+  const path = writePolicy(agentDir, "match-rule: { a: { enabled: false } }", ".");
+  writePolicy(cwd, policy("local"));
+  const partial = loader.load(cwd);
+  assert.equal(partial.status, "partial");
+  assert.equal(partial.errors[0]?.path, path);
+  assert.equal(partial.rules[0]?.source, "project");
+  writePolicy(cwd, "match-rule: { a: { enabled: false, desc: bad } }");
+  assert.equal(loader.load(cwd).status, "invalid");
+  writePolicy(agentDir, policy("a"), ".");
+  assert.equal(loader.load(cwd).rules[0]?.source, "global");
 });

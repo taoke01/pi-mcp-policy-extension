@@ -7,7 +7,7 @@
 
 A **pre-execution MCP tool policy fallback extension** for the Pi coding agent (MVP v0.2).
 
-When system prompts fail to prevent high-cost tool calls, this extension evaluates project-local `.pi/mcp-policy.yaml` rules at the `tool_call` stage (before the tool actually executes), blocks clear violations, and returns real, callable MCP replacement targets along with failure-handling instructions to the model.
+When system prompts fail to prevent high-cost tool calls, this extension evaluates global and project policy rules at the `tool_call` stage (before the tool actually executes), blocks clear violations, and returns real, callable MCP replacement targets along with failure-handling instructions to the model.
 
 > **Core positioning**: System prompts handle "choosing the right tool from the start" (soft routing); the extension handles "pre-execution correction" (hard fallback). Calls that do not match any rule follow Pi's normal flow with zero additional model turns.
 
@@ -53,7 +53,7 @@ pi install npm:@tao_k/pi-mcp-policy-extension
 **From Git** (Pi clones the repository and installs production dependencies automatically):
 
 ```bash
-pi install git:github.com/taoke01/pi-mcp-policy-extension@v0.1.1
+pi install git:github.com/taoke01/pi-mcp-policy-extension@v0.2.0
 ```
 
 ### 2.2 Project-Local Deployment
@@ -96,7 +96,7 @@ npm install
 
 ### 2.3 Manual Global Directory Deployment
 
-Copy the entire `pi-mcp-policy-extension/` directory to `~/.pi/agent/extensions/pi-mcp-policy-extension/` and run `npm install` inside it. Each project must still provide its own `.pi/mcp-policy.yaml`; if the file does not exist, all calls are allowed.
+Copy the entire `pi-mcp-policy-extension/` directory to `~/.pi/agent/extensions/pi-mcp-policy-extension/` and run `npm install` inside it.
 
 ---
 
@@ -122,7 +122,22 @@ Copy the entire `pi-mcp-policy-extension/` directory to `~/.pi/agent/extensions/
 
 ---
 
-## 4. Configuration (`.pi/mcp-policy.yaml`)
+## 4. Global and project configuration
+
+Save the full example in Section 4.1 to `~/.pi/agent/mcp-policy.yaml` to reuse it across projects. If you set `PI_CODING_AGENT_DIR`, place the file in that directory. The project file `.pi/mcp-policy.yaml` is optional.
+
+- Project rules run first, followed by remaining global rules. The first match wins in declaration order within each file.
+- A project rule replaces the entire global rule with the same ID, even when the new conditions do not match.
+- Untrusted projects use global rules only. Each file is validated independently. An invalid file triggers a warning and leaves the other file in effect.
+- Run `/mcp-policy reload` after edits, then `/mcp-policy status` to see paths, rule sources and disabled IDs.
+
+To disable a global rule in one project, put the following in the project file. Only project files accept this form, and `enabled: false` must appear alone.
+
+```yaml
+match-rule:
+  java-dependency-jar-read:
+    enabled: false
+```
 
 ### 4.1 Full Example
 
@@ -237,10 +252,26 @@ match-rule:
 
 | Command | Description |
 | --- | --- |
-| `/reload` | Reloads Pi's extension runtime, re-reads `.pi/mcp-policy.yaml`, and clears old short-lived state |
+| `/reload` | Reloads Pi's extension runtime, re-reads both policy files, and clears old short-lived state |
 | `/mcp-policy` or `/mcp-policy status` | Shows the config path, rule status, short-lived state count, and recent audit events |
-| `/mcp-policy reload` | Reloads only `.pi/mcp-policy.yaml` (without restarting the extension runtime) and clears old state |
+| `/mcp-policy reload` | Reloads both policy files (without restarting the extension runtime) and clears old state |
 | `/mcp-policy clear` | Manually clears all pending/executing short-lived replacement states |
+| `/mcp-policy init` | Choose a scope and create a first rule. Asks before appending to an existing configuration |
+| `/mcp-policy add` | Append one rule, rejecting duplicate IDs in the same file |
+| `/mcp-policy check` | Validate both files on disk and check target availability without reloading |
+| `/mcp-policy test [tool] [JSON object]` | Simulate first-match routing with loaded rules without running tools or changing pending state |
+
+**Agent-assisted setup**
+
+Run `/mcp-policy init`, choose project or global scope, then choose the Agent option. Only global scope is available in untrusted projects.
+Ask a question or describe a policy. Follow up to refine the draft or open the full YAML editor.
+Pi's current model receives the wizard conversation, draft, validation issues, scope, rule IDs and active tool names. Omit secrets.
+The wizard validates one rule at a time and writes only after you confirm saving and reloading.
+The manual form and YAML editor work without a model. Neither requires a preset.
+
+Try `/mcp-policy test bash {"command":"rg TODO src"}` or use `/mcp-policy test` for interactive input.
+After manual edits, run `/mcp-policy check`, then `/mcp-policy reload` before testing.
+The check uses Pi's tool registry and activation state without contacting remote servers.
 
 **Normal correction flow:**
 
@@ -257,8 +288,8 @@ This MVP uses **visible fail-open** for **configuration and internal errors**, a
 
 | Scenario | Behavior | TUI / RPC | Print / JSON |
 | --- | --- | --- | --- |
-| Config missing / blank | Allowed normally, no error | No status badge | No output |
-| Config exists but is invalid (syntax / duplicate ID / invalid regex / schema error) | Entire policy disabled; all calls allowed | One clear error + persistent `⚠ Invalid config` status | Clear error on stderr, never hangs |
+| Both files missing / blank | Allowed normally, no error | Suggests `/mcp-policy init` when no files are found | No output |
+| Config exists but is invalid (syntax / duplicate ID / invalid regex / schema error) | Skip the invalid file and keep valid rules from the other file | One clear error + persistent `⚠ Invalid config` status | Clear error on stderr, never hangs |
 | Routing failure (MCP unconfigured / disabled / disconnected / tool missing / not `direct`) | **Still blocks the original call**, runs `stop_and_ask_user` with `terminate: true` | Notifies rule, target, stage, and error summary; status marks waiting for user | Block reason includes diagnostics and stop instruction; no UI calls |
 | Replacement tool fails (`tool_result.isError`) | Clears state and prepends a "stop controlled retries and wait for user" instruction to `tool_result.content` | Notifies user + status marks waiting for user | Modified tool result carries a clear stop reason; no UI calls |
 | Internal extension exception | Caught, visible warning emitted, current call allowed; never throws uncaught errors onto the event bus | Error notification + status badge | Warning on stderr |
@@ -315,16 +346,19 @@ npm run typecheck   # tsc --noEmit against real @earendil-works/pi-coding-agent 
 npm test            # Node built-in test runner: unit tests + real Pi subprocess integration tests
 ```
 
-Current coverage (**57 test cases, all passing**):
+Current coverage
 
-- **Unit tests (51)**: Leaf conditions and argument-type serialization, nested `AND`/`OR`/`NOT` short-circuiting, root/empty `children`/multiple `NOT` children/unknown fields/unknown operators/invalid regex/duplicate IDs/circular refs/invalid action combinations, first-match rule ordering, missing/invalid config fallback, MCP name sanitization and multi-layer `mcp.json` merging, `direct`/`codemode`/`deferred`/`hidden`/inactive discrimination, FIFO state binding and TTL cleanup, fingerprint irreversibility, TUI/RPC and Print/JSON failure handling, audit field allowlist and exception isolation;
-- **Real Pi subprocess integration tests (6, using a built-in mock provider—no network or API key required)**:
+- **Command and writer tests** cover follow-up questions, manual entry, confirmation, write conflicts, checks and simulations.
+
+- **Unit tests (54)**: Leaf conditions and argument-type serialization, nested `AND`/`OR`/`NOT` short-circuiting, root/empty `children`/multiple `NOT` children/unknown fields/unknown operators/invalid regex/duplicate IDs/circular refs/invalid action combinations, first-match rule ordering, missing/invalid config fallback, MCP name sanitization and multi-layer `mcp.json` merging, `direct`/`codemode`/`deferred`/`hidden`/inactive discrimination, FIFO state binding and TTL cleanup, fingerprint irreversibility, TUI/RPC and Print/JSON failure handling, audit field allowlist and exception isolation;
+- **Real Pi subprocess integration tests (7, using a built-in mock provider—no network or API key required)**:
   1. `read` on `.jar` blocked before execution → Agent switches to allowed MCP → state correlated and cleared;
   2. Target MCP unregistered → routing-failure block + `terminate`, no extra model turns, no hang;
   3. Replacement MCP returns error → `tool_result` stop instruction injected → Agent stops retrying and waits for user;
   4. Print mode non-interactive fallback completes normally;
   5. Invalid config → visible warning + fail-open allow, stdout stays pure JSONL in JSON mode;
   6. Current call already targets an allowed tool → allowed directly, avoiding self-blocking loops.
+  7. Global policy alone blocks the original call and guides a successful replacement.
 
 > When verifying in a real Java project, follow Section 3 to confirm the target MCP is connected, `direct`-exposed, and returns sufficient content granularity before manually testing a "read third-party dependency class" task.
 

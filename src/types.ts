@@ -75,28 +75,18 @@ export interface ConfigIssue {
   readonly message: string;
 }
 
-export type PolicySnapshot =
-  | {
-      readonly status: "disabled";
-      readonly configPath: string;
-      readonly loadedAt: number;
-      readonly rules: readonly [];
-      readonly errors: readonly [];
-    }
-  | {
-      readonly status: "valid";
-      readonly configPath: string;
-      readonly loadedAt: number;
-      readonly rules: readonly CompiledRule[];
-      readonly errors: readonly [];
-    }
-  | {
-      readonly status: "invalid";
-      readonly configPath: string;
-      readonly loadedAt: number;
-      readonly rules: readonly [];
-      readonly errors: readonly ConfigIssue[];
-    };
+export type PolicyScope = "global" | "project";
+
+export interface PolicySnapshot {
+  readonly status: "disabled" | "invalid" | "valid" | "partial";
+  readonly configPath: string;
+  readonly globalPath?: string;
+  readonly projectTrusted: boolean;
+  readonly loadedAt: number;
+  readonly rules: readonly (CompiledRule & { readonly source: PolicyScope })[];
+  readonly disabledIds: readonly string[];
+  readonly errors: readonly ConfigIssue[];
+}
 
 /** A configured target that is registered in Pi and directly callable by the model right now. */
 export interface ResolvedTarget {

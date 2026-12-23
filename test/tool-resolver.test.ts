@@ -189,6 +189,10 @@ test("loadConfiguredServers 按优先级合并全局与项目 mcp.json", () => {
     JSON.stringify({ mcpServers: { "shared-srv": { enabled: true, exposure: "direct" }, "proj-srv": { url: "http://localhost:1" } } }),
   );
 
+  const untrusted = loadConfiguredServers({ cwd, homeDir: home, agentDir, projectTrusted: false });
+  assert.equal(untrusted.has("proj_srv"), false);
+  assert.equal(untrusted.get("shared_srv")?.enabled, false);
+
   const servers = loadConfiguredServers({ cwd, homeDir: home, agentDir });
   assert.equal(servers.get("global_only")?.enabled, true);
   assert.equal(servers.get("proj_srv")?.enabled, true);

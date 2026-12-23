@@ -7,7 +7,7 @@
 
 Pi Agent 的 **MCP 工具策略兜底扩展**（MVP v0.2 实现）。
 
-当系统提示词未能阻止高成本工具调用时，本扩展在 `tool_call` 阶段（工具实际执行前）依据项目本地 `.pi/mcp-policy.yaml` 识别明确违例，阻断原调用，并向模型返回真实可用的 MCP 替代目标与失败降级要求。
+当系统提示词未能阻止高成本工具调用时，本扩展在 `tool_call` 阶段（工具实际执行前）依据全局和项目级策略 识别明确违例，阻断原调用，并向模型返回真实可用的 MCP 替代目标与失败降级要求。
 
 > **核心定位**：系统提示词负责“一开始选对”（软路由），Extension 只负责“执行前纠偏”（硬兜底）。未命中规则的调用完全沿用 Pi 原流程，不增加任何模型轮次。
 
@@ -53,7 +53,7 @@ pi install npm:@tao_k/pi-mcp-policy-extension
 **Git 安装**（Pi 自动克隆仓库并安装生产依赖）：
 
 ```bash
-pi install git:github.com/taoke01/pi-mcp-policy-extension@v0.1.1
+pi install git:github.com/taoke01/pi-mcp-policy-extension@v0.2.0
 ```
 
 ### 2.2 随业务项目本地部署
@@ -96,7 +96,7 @@ npm install
 
 ### 2.3 手动全局目录部署
 
-将整个 `pi-mcp-policy-extension/` 复制到 `~/.pi/agent/extensions/pi-mcp-policy-extension/` 并在其中执行 `npm install`。每个项目仍需自行提供 `.pi/mcp-policy.yaml`；配置文件不存在时全部放行。
+将整个 `pi-mcp-policy-extension/` 复制到 `~/.pi/agent/extensions/pi-mcp-policy-extension/` 并在其中执行 `npm install`。
 
 ---
 
@@ -122,7 +122,22 @@ npm install
 
 ---
 
-## 4. 配置说明（`.pi/mcp-policy.yaml`）
+## 4. 全局与项目配置
+
+将第 4.1 节的完整示例保存到 `~/.pi/agent/mcp-policy.yaml` 即可跨项目复用。若设置了 `PI_CODING_AGENT_DIR`，请把文件放在该目录下。项目配置 `.pi/mcp-policy.yaml` 可选。
+
+- 先匹配项目规则，再匹配剩余全局规则。每层按声明顺序匹配，首条命中生效。
+- 项目中的同名规则会完整替换全局规则，即使新条件未命中也不会回退到同名全局规则。
+- 未信任项目只使用全局策略。两份文件独立校验，错误文件会触发告警，另一份仍然生效。
+- 修改后执行 `/mcp-policy reload`，再用 `/mcp-policy status` 查看路径、规则来源及禁用列表。
+
+若只想在当前项目禁用一条全局规则，在项目文件中写入以下内容。该写法仅限项目，`enabled: false` 必须单独使用。
+
+```yaml
+match-rule:
+  java-dependency-jar-read:
+    enabled: false
+```
 
 ### 4.1 完整示例
 
@@ -237,10 +252,25 @@ match-rule:
 
 | 操作 | 说明 |
 | --- | --- |
-| `/reload` | 重载 Pi 扩展运行时并重新读取 `.pi/mcp-policy.yaml`，同时清理旧短期状态 |
+| `/reload` | 重载 Pi 扩展运行时并重新读取两层策略，同时清理旧短期状态 |
 | `/mcp-policy` 或 `/mcp-policy status` | 查看配置路径、规则状态、短期状态数量与最近审计事件 |
-| `/mcp-policy reload` | 仅重新加载 `.pi/mcp-policy.yaml`（不重启整个扩展运行时），并清理旧状态 |
+| `/mcp-policy reload` | 重新加载全局与项目策略（不重启整个扩展运行时），并清理旧状态 |
 | `/mcp-policy clear` | 手动清理当前所有等待/执行中的替代调用短期状态 |
+| `/mcp-policy init` | 选择作用域并创建第一条规则。文件已有内容时会先询问是否追加 |
+| `/mcp-policy add` | 追加一条规则，保留已有规则。同一文件内的重复 ID 会被拒绝 |
+| `/mcp-policy check` | 读取磁盘上的两层配置，检查格式和目标工具可用性，保持会话策略不变 |
+| `/mcp-policy test [工具名] [JSON 对象]` | 模拟当前已加载策略的首次匹配和路由，不调用工具，不改变待处理状态 |
+
+**让 Agent 帮你写规则**
+
+运行 `/mcp-policy init`，选择项目或全局，再选「向 Agent 提问或描述需求」。未信任的项目只提供全局选项。
+可以先问「如何限制 bash 搜索，又不影响其他命令？」，再补充需要匹配的参数和允许使用的 MCP 工具。
+Agent 使用 Pi 当前模型，能看到本次向导的问答、草稿、校验问题、作用域、规则 ID 和激活工具名。请勿输入密钥。
+可随时继续追问、要求修改或打开完整 YAML 编辑。选择「保存并重载」并确认后才会写入。
+逐项填写和直接编辑 YAML 均无需模型。向导每次添加一条规则，不提供预设模板。
+
+例如，运行 `/mcp-policy test bash {"command":"rg TODO src"}` 查看模拟结果。仅输入 `/mcp-policy test` 会逐步询问工具名和参数。
+手动改文件后可先用 `check` 检查，再执行 `/mcp-policy reload` 和 `test`。检查依据当前工具注册和激活状态，不探测远端服务。
 
 **正常纠偏流程：**
 
@@ -257,8 +287,8 @@ match-rule:
 
 | 场景 | 行为 | TUI / RPC | Print / JSON |
 | --- | --- | --- | --- |
-| 配置文件不存在 / 空白 | 正常放行，不报错 | 无状态标记 | 无输出 |
-| 配置存在但无效（语法/重复 ID/非法正则/结构错误） | 整体不生效，全部放行 | 显示一次明确错误 + 状态区保留 `⚠ 配置无效` | stderr 输出明确错误，不挂起 |
+| 两层配置均不存在 / 空白 | 正常放行，不报错 | 未找到配置文件时提示 `/mcp-policy init` | 无输出 |
+| 配置存在但无效（语法/重复 ID/非法正则/结构错误） | 跳过无效文件，保留另一层有效规则 | 显示一次明确错误 + 状态区保留 `⚠ 配置无效` | stderr 输出明确错误，不挂起 |
 | 路由失败（MCP 未配置/禁用/未连接/工具不存在/未 direct 暴露） | **仍阻断原调用**，执行 `stop_and_ask_user`，`terminate: true` 停止本轮 | 通知规则、目标、阶段与错误摘要，状态区标记等待用户 | 阻断原因中包含诊断与停止指令，不调用 UI |
 | 替代工具执行失败（`tool_result.isError`） | 清理状态，在返回给模型的 `tool_result.content` 前注入“停止受控重试并等待用户”指令 | 通知用户 + 状态区标记等待用户 | 修改后的工具结果携带明确停止原因，不调用 UI |
 | 扩展内部异常 | 捕获异常，可见告警并放行当前调用，绝不向事件总线抛出未捕获异常 | 错误通知 + 状态区标记 | stderr 告警 |
@@ -315,16 +345,19 @@ npm run typecheck   # 基于 @earendil-works/pi-coding-agent 真实类型的 tsc
 npm test            # Node 内置 test runner：单元测试 + 真实 Pi 子进程集成测试
 ```
 
-当前测试覆盖（**57 个用例全部通过**）：
+当前测试覆盖
 
-- **单元测试（51 个）**：叶子条件与各参数类型序列化、`AND`/`OR`/`NOT` 多层嵌套与短路验证、根节点/空 `children`/多 `NOT` 子节点/未知字段/未知 operator/非法正则/重复 ID/循环引用/无效动作组合校验、多规则首条命中、缺失与无效配置降级、MCP 命名清洗与多层级 `mcp.json` 合并、`direct`/`codemode`/`deferred`/`hidden`/未激活状态判别、状态 FIFO 绑定与 TTL 清理、指纹不可逆性、TUI/RPC 与 Print/JSON 失败处理、审计字段白名单与异常隔离；
-- **真实 Pi 进程集成测试（6 个，使用内置 mock provider，无需网络/API Key）**：
+- **命令和配置写入测试**覆盖多轮问答、手动添加、保存确认、文件冲突、检查和模拟调用。
+
+- **单元测试（54 个）**：叶子条件与各参数类型序列化、`AND`/`OR`/`NOT` 多层嵌套与短路验证、根节点/空 `children`/多 `NOT` 子节点/未知字段/未知 operator/非法正则/重复 ID/循环引用/无效动作组合校验、多规则首条命中、缺失与无效配置降级、MCP 命名清洗与多层级 `mcp.json` 合并、`direct`/`codemode`/`deferred`/`hidden`/未激活状态判别、状态 FIFO 绑定与 TTL 清理、指纹不可逆性、TUI/RPC 与 Print/JSON 失败处理、审计字段白名单与异常隔离；
+- **真实 Pi 进程集成测试（7 个，使用内置 mock provider，无需网络/API Key）**：
   1. `read` 读取 `.jar` 在实际执行前被阻断 → Agent 改用允许的 MCP → 成功关联并清理状态；
   2. 目标 MCP 未注册 → 路由失败阻断并 `terminate`，不发起多余模型轮次、不挂起；
   3. 替代 MCP 返回错误 → `tool_result` 注入停止指令 → Agent 停止自动重试并等待用户；
   4. Print 模式非交互降级正常完成；
   5. 配置无效 → 可见告警并 fail-open 放行，JSON 模式 stdout 保持纯 JSONL；
   6. 当前调用本身已是允许目标 → 直接放行，避免自我阻断循环。
+  7. 仅配置全局策略时，仍可阻断原调用并完成替代调用。
 
 > 在真实 Java 项目中验收时，请按第 3 节确认目标 MCP 已连接、`direct` 暴露且返回内容粒度满足需求后，再执行“读取第三方依赖类”任务进行人工确认。
 

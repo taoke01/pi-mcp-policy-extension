@@ -21,7 +21,7 @@ const ON_FAILURE_KEYS = ["type", "strategy"] as const;
 const LOGICAL_OPERATORS = new Set(["AND", "OR", "NOT"]);
 
 export type ValidationResult =
-  | { ok: true; rules: readonly CompiledRule[] }
+  | { ok: true; rules: readonly CompiledRule[]; disabledIds: readonly string[] }
   | { ok: false; issues: readonly ConfigIssue[] };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -352,7 +352,7 @@ function validateRule(
  * Validate parsed YAML data and build an immutable rule snapshot with precompiled regexes.
  * Collects all structural errors instead of stopping at the first one.
  */
-export function validatePolicyDocument(raw: unknown): ValidationResult {
+export function validatePolicyDocument(raw: unknown, allowDisable = false): ValidationResult {
   const issues: ConfigIssue[] = [];
   if (!isPlainObject(raw)) {
     return {
@@ -363,7 +363,7 @@ export function validatePolicyDocument(raw: unknown): ValidationResult {
   checkUnknownKeys(raw, ROOT_KEYS, "<root>", undefined, issues);
 
   if (!hasOwn(raw, "match-rule") || raw["match-rule"] === null || raw["match-rule"] === undefined) {
-    return issues.length > 0 ? { ok: false, issues } : { ok: true, rules: Object.freeze([]) };
+    return issues.length > 0 ? { ok: false, issues } : { ok: true, rules: Object.freeze([]), disabledIds: Object.freeze([]) };
   }
 
   const matchRule = raw["match-rule"];
@@ -372,6 +372,7 @@ export function validatePolicyDocument(raw: unknown): ValidationResult {
     return { ok: false, issues };
   }
 
+  const disabledIds: string[] = [];
   const seenIds = new Set<string>();
   const rules: CompiledRule[] = [];
   for (const [rawId, ruleRaw] of Object.entries(matchRule)) {
@@ -385,10 +386,15 @@ export function validatePolicyDocument(raw: unknown): ValidationResult {
       continue;
     }
     seenIds.add(rawId);
+    if (allowDisable && isPlainObject(ruleRaw) && ruleRaw.enabled === false) {
+      checkUnknownKeys(ruleRaw, ["enabled"], path, rawId, issues);
+      disabledIds.push(rawId);
+      continue;
+    }
     const rule = validateRule(rawId, ruleRaw, path, issues);
     if (rule) rules.push(rule);
   }
 
   if (issues.length > 0) return { ok: false, issues };
-  return { ok: true, rules: Object.freeze(rules) };
+  return { ok: true, rules: Object.freeze(rules), disabledIds: Object.freeze(disabledIds) };
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0] - 2026-12-23
+
+### Added
+
+- `/mcp-policy init` 和 `add` 支持多轮 Agent 问答、逐项填写和 YAML 编辑。预览校验通过后可确认保存并重载。
+- `/mcp-policy check` 检查磁盘策略和目标工具，`test` 模拟当前策略，不执行工具。
+- 支持全局 `~/.pi/agent/mcp-policy.yaml`，项目可覆盖或禁用同名规则。`/mcp-policy status` 显示规则来源。
+- 两层配置独立校验，未信任项目只使用全局策略。
+
 ## [0.1.1] - 2026-12-17
 
 ### Added

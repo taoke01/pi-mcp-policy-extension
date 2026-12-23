@@ -60,7 +60,7 @@ function policyYaml(server: string, tool: string): string {
   ].join("\n");
 }
 
-async function runScenario(mode: "success" | "routing-failure" | "execution-failure" | "invalid-config" | "self-target", cliMode: "--mode" | "-p") {
+async function runScenario(mode: "success" | "routing-failure" | "execution-failure" | "invalid-config" | "self-target", cliMode: "--mode" | "-p", globalOnly = false) {
   const cwd = makeTempDir(`pi-policy-e2e-${mode}-`);
   const agentDir = makeTempDir("pi-policy-agent-");
   mkdirSync(join(cwd, ".pi"), { recursive: true });
@@ -69,7 +69,7 @@ async function runScenario(mode: "success" | "routing-failure" | "execution-fail
     : mode === "self-target"
       ? policyYaml("intellij-index", "ide_read_file").replace(/\s+- type: tool_name\n\s+operator: equals\n\s+value: read/, "        - type: arguments_regex\n          pattern: 'App'")
       : policyYaml("intellij-index", "ide_read_file");
-  writeFileSync(join(cwd, ".pi", "mcp-policy.yaml"), yaml, "utf8");
+  writeFileSync(join(globalOnly ? agentDir : join(cwd, ".pi"), "mcp-policy.yaml"), yaml, "utf8");
   const reportPath = join(cwd, "report.json");
 
   const args = [
@@ -184,4 +184,11 @@ test("Pi 真实进程集成（JSON 模式）：当前调用本身已是允许目
   assert.equal(report.replacementExecutions, 1);
   assert.equal(report.finalText, "SMOKE_SELF_TARGET_ALLOWED");
   assert.ok(!report.auditEvents.includes("call_blocked"));
+});
+
+test("Pi 真实进程集成：仅 PI_CODING_AGENT_DIR 全局策略也能阻断并引导替代调用", { timeout: 60_000 }, async () => {
+  const { report } = await runScenario("success", "--mode", true);
+  assert.equal(report.sawBlockReason, true);
+  assert.equal(report.replacementExecutions, 1);
+  assert.equal(report.finalText, "SMOKE_SUCCESS");
 });
